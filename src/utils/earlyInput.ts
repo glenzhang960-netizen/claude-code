@@ -26,6 +26,12 @@ let readableHandler: (() => void) | null = null
  *
  * Only captures if stdin is a TTY (interactive terminal).
  */
+/**
+ * 在 REPL 初始化之前尽早开始捕获 stdin 数据。
+ * 应在启动流程中尽可能早的位置调用。
+ *
+ * 仅当 stdin 是 TTY（交互式终端）时才会进行捕获。
+ */
 export function startCapturingEarlyInput(): void {
   // Only capture in interactive mode: stdin must be a TTY, and we must not
   // be in print mode. Raw mode disables ISIG (terminal Ctrl+C → SIGINT),

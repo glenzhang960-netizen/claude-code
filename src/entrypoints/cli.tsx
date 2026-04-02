@@ -1,6 +1,11 @@
 #!/usr/bin/env bun
 // Runtime polyfill for bun:bundle (build-time macros)
 const feature = (_name: string) => false;
+
+// DEBUG: 添加日志跟踪
+console.log('[DEBUG] cli.tsx 开始加载');
+
+//模拟构建阶段注入的全局宏常量
 if (typeof globalThis.MACRO === "undefined") {
     (globalThis as any).MACRO = {
         VERSION: "2.1.888",
@@ -58,7 +63,10 @@ if (feature("ABLATION_BASELINE") && process.env.CLAUDE_CODE_ABLATION_BASELINE) {
  * Fast-path for --version has zero imports beyond this file.
  */
 async function main(): Promise<void> {
+    // DEBUG 日志
+    console.log('[CLI] 程序启动');
     const args = process.argv.slice(2);
+    console.log('[CLI] 接收参数:', args);
 
     // Fast-path for --version/-v: zero module loading needed
     if (
@@ -72,6 +80,7 @@ async function main(): Promise<void> {
     }
 
     // For all other paths, load the startup profiler
+    // 它是启动耗时测量的打点工具，相当于在代码里插入"时间戳桩"
     const { profileCheckpoint } = await import("../utils/startupProfiler.js");
     profileCheckpoint("cli_entry");
 
@@ -92,6 +101,11 @@ async function main(): Promise<void> {
         console.log(prompt.join("\n"));
         return;
     }
+
+    // process.argv 是一个 Node.js 的全局变量，它是一个字符串数组，包含了启动 Node.js 进程时的所有命令行参数：
+    // - process.argv[0] 是 Node 执行路径
+    // - process.argv[1] 是当前执行的脚本路径
+    // - process.argv[2] 及后续是传递给脚本的具体参数
     if (process.argv[2] === "--claude-in-chrome-mcp") {
         profileCheckpoint("cli_claude_in_chrome_mcp_path");
         const { runClaudeInChromeMcpServer } =
@@ -264,6 +278,14 @@ async function main(): Promise<void> {
     }
 
     // Fast-path for --worktree --tmux: exec into tmux before loading full CLI
+    // 判断命令行参数中是否包含 --tmux 或 --tmux=classic
+    // 意义：
+    //   --tmux          : 普通的 tmux 快捷进入模式（exec 到 tmux 内）
+    //   --tmux=classic  : 启用“经典”tmux 模式（可能用于兼容或特定行为）
+    // 主要用于在进入 CLI 主逻辑前，优先处理与 tmux 相关的工作区切换逻辑
+    // tmux 是一个 Unix 系统上的终端复用工具，可以在一个终端窗口中同时运行和管理多个会话（session）、窗口（window）和分窗（pane）。
+    // 它允许用户在同一个 shell 会话内分屏、多开终端窗口，并且支持会话断开后重新连接，非常适合远程开发和复杂命令行工作流。
+    // 例如在 SSH 远程连接时使用 tmux，可以安全断开和恢复无损会话，也可用于组织自动化脚本或长期运行的任务。
     const hasTmuxFlag =
         args.includes("--tmux") || args.includes("--tmux=classic");
     if (
@@ -293,26 +315,40 @@ async function main(): Promise<void> {
     }
 
     // Redirect common update flag mistakes to the update subcommand
+    // 这段代码用于处理用户直接输入 `--update` 或 `--upgrade` 作为单一参数的情况。
+    // 许多 CLI 用户习惯于用 --update 或 --upgrade 检查/执行升级，但真正的更新逻辑通常以 `update` 作为子命令实现（如 `cli update`）。
+    // 因此该代码会将参数 ["--update"] 或 ["--upgrade"] 替换为 ["update"]，让主程序像接收到 `cli update` 一样处理，防止用户输入失误导致命令无效。
     if (
         args.length === 1 &&
         (args[0] === "--update" || args[0] === "--upgrade")
     ) {
+        // 这行代码将 process.argv 设置为 [process.argv[0]!, process.argv[1]!, "update"]
+        // process.argv[0]! 和 process.argv[1]! 的意思是 TypeScript 的非空断言：
+        // - process.argv[0] 是 Node.js/Bun 进程的可执行文件路径（如 "node" 或 "bun"）
+        // - process.argv[1] 是当前执行脚本的绝对路径
+        // - ! 是 TypeScript 的“非空断言操作符”，告诉编译器这两个值一定不会是 undefined（即使类型上可能）
+        // 最终结果是把 ["--update"] 或 ["--upgrade"] 替换成 ["update"]，主程序就像收到了 `cli update` 一样继续运行。
         process.argv = [process.argv[0]!, process.argv[1]!, "update"];
     }
 
     // --bare: set SIMPLE early so gates fire during module eval / commander
     // option building (not just inside the action handler).
+    //// --bare: 设置 SIMPLE 变量，使其在模块评估和 commander 选项构建期间（而不仅仅是在 action 处理函数内部）尽早生效。
     if (args.includes("--bare")) {
         process.env.CLAUDE_CODE_SIMPLE = "1";
     }
 
     // No special flags detected, load and run the full CLI
+    console.log('[CLI] 进入正常流程，加载 main.jsx');
     const { startCapturingEarlyInput } = await import("../utils/earlyInput.js");
     startCapturingEarlyInput();
     profileCheckpoint("cli_before_main_import");
+    console.log('[CLI] 即将加载 main.jsx');
     const { main: cliMain } = await import("../main.jsx");
     profileCheckpoint("cli_after_main_import");
+    console.log('[CLI] main.jsx 加载完成，开始执行 cliMain()');
     await cliMain();
+    console.log('[CLI] cliMain() 执行完成');
     profileCheckpoint("cli_after_main_complete");
 }
 

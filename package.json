@@ -45,7 +45,8 @@
     "test": "bun test",
     "check:unused": "knip-bun",
     "health": "bun run scripts/health-check.ts",
-    "docs:dev": "npx mintlify dev"
+    "docs:dev": "npx mintlify dev",
+    "debug": "bun --inspect run src/entrypoints/cli.tsx"
   },
   "dependencies": {},
   "devDependencies": {
