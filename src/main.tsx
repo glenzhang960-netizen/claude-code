@@ -452,9 +452,9 @@ import {
 profileCheckpoint('main_tsx_imports_loaded')
 
 /**
- * Log managed settings keys to Statsig for analytics.
- * This is called after init() completes to ensure settings are loaded
- * and environment variables are applied before model resolution.
+ * 将托管设置(managed settings)的键名记录到 Statsig 进行分析。
+ * 此函数在 init() 完成后调用，以确保设置已加载且环境变量已应用，
+ * 然后再进行模型解析。
  */
 function logManagedSettings(): void {
   try {
@@ -473,7 +473,15 @@ function logManagedSettings(): void {
   }
 }
 
-// Check if running in debug/inspection mode
+/**
+ * 检测是否正在运行调试/检查模式。
+ * 检查三个来源：
+ * 1. process.execArgv 中的 --inspect/--debug 标志
+ * 2. NODE_OPTIONS 环境变量中的检查标志
+ * 3. inspector 模块是否已激活
+ *
+ * @returns 如果检测到调试模式返回 true，否则返回 false
+ */
 function isBeingDebugged() {
   const isBun = isRunningWithBun()
 
@@ -518,10 +526,10 @@ if ("external" !== 'ant' && isBeingDebugged()) {
 }
 
 /**
- * Per-session skill/plugin telemetry. Called from both the interactive path
- * and the headless -p path (before runHeadless) — both go through
- * main.tsx but branch before the interactive startup path, so it needs two
- * call sites here rather than one here + one in QueryEngine.
+ * 每个会话的技能/插件遥测记录。
+ * 从交互路径和无头 -p 路径调用（在 runHeadless 之前）—— 两者都经过
+ * main.tsx，但在交互式启动路径之前分支，所以需要两个调用点。
+ * 此函数负责记录已加载的技能和插件信息。
  */
 function logSessionTelemetry(): void {
   const model = parseUserSpecifiedModel(
@@ -537,6 +545,12 @@ function logSessionTelemetry(): void {
     .catch(err => logError(err))
 }
 
+/**
+ * 收集 SSL/TLS 证书相关环境变量的遥测数据。
+ * 用于分析用户配置的证书选项。
+ *
+ * @returns 包含各种证书环境变量存在状态的对象
+ */
 function getCertEnvVarTelemetry(): Record<string, boolean> {
   const result: Record<string, boolean> = {}
   if (process.env.NODE_EXTRA_CA_CERTS) {
@@ -554,6 +568,18 @@ function getCertEnvVarTelemetry(): Record<string, boolean> {
   return result
 }
 
+/**
+ * 记录启动时遥测数据到 Statsig。
+ * 收集并上报会话启动相关的分析指标，包括：
+ * - Git 仓库状态
+ * - Worktree 数量
+ * - GitHub 认证状态
+ * - 沙箱配置
+ * - 自动更新状态
+ * - 证书环境变量配置
+ *
+ * 此函数在后台异步执行，不阻塞主流程。
+ */
 async function logStartupTelemetry(): Promise<void> {
   if (isAnalyticsDisabled()) return
   const [isGit, worktreeCount, ghAuthStatus] = await Promise.all([
@@ -578,9 +604,16 @@ async function logStartupTelemetry(): Promise<void> {
   })
 }
 
-// @[MODEL LAUNCH]: Consider any migrations you may need for model strings. See migrateSonnet1mToSonnet45.ts for an example.
-// Bump this when adding a new sync migration so existing users re-run the set.
+// @[MODEL LAUNCH]: 当添加新的同步迁移时，请更新此版本号。
+// 添加新的同步迁移时增加此值，以便现有用户重新运行迁移集。
 const CURRENT_MIGRATION_VERSION = 11
+
+/**
+ * 运行所有待处理的配置迁移。
+ * 当配置版本不匹配时，执行一系列迁移函数来更新旧格式的配置到新格式。
+ * 迁移包括：自动更新、权限模式、MCP 服务器、模型别名等。
+ * 迁移完成后将更新全局配置中的版本号。
+ */
 function runMigrations(): void {
   if (getGlobalConfig().migrationVersion !== CURRENT_MIGRATION_VERSION) {
     migrateAutoUpdatesToSettings()
@@ -611,10 +644,13 @@ function runMigrations(): void {
 }
 
 /**
- * Prefetch system context (including git status) only when it's safe to do so.
- * Git commands can execute arbitrary code via hooks and config (e.g., core.fsmonitor,
- * diff.external), so we must only run them after trust is established or in
- * non-interactive mode where trust is implicit.
+ * 仅在安全时预取系统上下文（包括 git 状态）。
+ *
+ * Git 命令可能通过 hooks 和配置执行任意代码（例如 core.fsmonitor、
+ * diff.external），因此必须仅在信任建立后或在隐式信任的非交互模式下运行。
+ *
+ * 在非交互模式下（--print），信任对话框被跳过，执行被认为是可信的。
+ * 在交互模式下，仅在信任已建立后才进行预取。
  */
 function prefetchSystemContextIfSafe(): void {
   const isNonInteractiveSession = getIsNonInteractiveSession()
@@ -639,10 +675,24 @@ function prefetchSystemContextIfSafe(): void {
 }
 
 /**
- * Start background prefetches and housekeeping that are NOT needed before first render.
- * These are deferred from setup() to reduce event loop contention and child process
- * spawning during the critical startup path.
- * Call this after the REPL has been rendered.
+ * 启动不需要在首次渲染前完成的后台预取和清理任务。
+ *
+ * 这些任务从 setup() 延迟执行，以减少关键启动路径上的事件循环竞争
+ * 和子进程生成开销。在 REPL 渲染完成后调用此函数。
+ *
+ * 以下情况会跳过所有预取：
+ * - CLAUDE_CODE_EXIT_AFTER_FIRST_RENDER 环境变量已设置（性能测试模式）
+ * - --bare 模式：跳过所有预取以保持极简启动
+ *
+ * 预取内容包括：
+ * - 用户信息和上下文
+ * - 系统上下文（git 状态等）
+ * - 相关提示
+ * - 云服务凭证（AWS BedRock、GCP Vertex）
+ * - 文件计数
+ * - 分析和特性标志初始化
+ * - 模型能力刷新
+ * - 文件变更检测器
  */
 export function startDeferredPrefetches(): void {
   // This function runs after first render, so it doesn't block the initial paint.
@@ -700,6 +750,18 @@ export function startDeferredPrefetches(): void {
   }
 }
 
+/**
+ * 从 --settings 标志加载设置文件或 JSON 字符串。
+ *
+ * 支持两种格式：
+ * 1. JSON 字符串：以 { 开头和 } 结尾的字符串，会创建临时文件存储
+ * 2. 文件路径：指向 JSON 配置文件的路径，会验证文件存在并可读
+ *
+ * 使用内容哈希生成临时文件路径，确保相同的设置产生相同的路径，
+ * 以避免影响 Anthropic API 的提示缓存。
+ *
+ * @param settingsFile --settings 标志的值（JSON 字符串或文件路径）
+ */
 function loadSettingsFromFlag(settingsFile: string): void {
   try {
     const trimmedSettings = settingsFile.trim()
@@ -766,6 +828,14 @@ function loadSettingsFromFlag(settingsFile: string): void {
   }
 }
 
+/**
+ * 从 --setting-sources 标志加载设置源配置。
+ *
+ * --setting-sources 允许用户指定从哪些来源加载设置，
+ * 例如 "user,project,local"。此函数解析该标志并更新允许的设置源列表。
+ *
+ * @param settingSourcesArg --setting-sources 标志的值（逗号分隔的源列表）
+ */
 function loadSettingSourcesFromFlag(settingSourcesArg: string): void {
   try {
     const sources = parseSettingSourcesFlag(settingSourcesArg)
@@ -783,8 +853,11 @@ function loadSettingSourcesFromFlag(settingSourcesArg: string): void {
 }
 
 /**
- * Parse and load settings flags early, before init()
- * This ensures settings are filtered from the start of initialization
+ * 提前解析和加载设置标志，在 init() 之前执行。
+ *
+ * 这确保了设置在初始化开始时就已过滤并加载。
+ * 主要处理 --settings 和 --setting-sources 两个标志。
+ * 使用性能检查点来测量加载时间。
  */
 function eagerLoadSettings(): void {
   profileCheckpoint('eagerLoadSettings_start')
@@ -802,6 +875,18 @@ function eagerLoadSettings(): void {
   profileCheckpoint('eagerLoadSettings_end')
 }
 
+/**
+ * 根据命令行参数和运行模式初始化入口点类型。
+ *
+ * 入口点类型用于分析目的，帮助了解用户如何启动 Claude Code。
+ * 支持的入口点类型：
+ * - 'mcp': MCP serve 命令
+ * - 'claude-code-github-action': GitHub Actions 环境
+ * - 'sdk-cli': 非交互式 SDK 调用
+ * - 'cli': 交互式 CLI 调用
+ *
+ * @param isNonInteractive 是否为非交互式会话
+ */
 function initializeEntrypoint(isNonInteractive: boolean): void {
   // Skip if already set (e.g., by SDK or other entrypoints)
   if (process.env.CLAUDE_CODE_ENTRYPOINT) {
@@ -829,37 +914,71 @@ function initializeEntrypoint(isNonInteractive: boolean): void {
   process.env.CLAUDE_CODE_ENTRYPOINT = isNonInteractive ? 'sdk-cli' : 'cli'
 }
 
-// Set by early argv processing when `claude open <url>` is detected (interactive mode only)
+/**
+ * 待处理的 Direct Connect（直接连接）会话信息。
+ * 由早期的 argv 处理设置，当检测到 `claude open <url>` 时填充。
+ * 用于在主命令中启动 Direct Connect 会话。
+ */
 type PendingConnect = {
   url: string | undefined
   authToken: string | undefined
   dangerouslySkipPermissions: boolean
 }
+
+/**
+ * 待处理的 Assistant Chat（助手聊天）会话信息。
+ * 由早期的 argv 处理设置，当检测到 `claude assistant [sessionId]` 时填充。
+ * 用于启动 KAIROS 助手模式。
+ */
+type PendingAssistantChat = { sessionId?: string; discover: boolean }
+
+/**
+ * 待处理的 Direct Connect（直接连接）会话信息。
+ * 由早期的 argv 处理设置，当检测到 `claude open <url>` 时填充。
+ * 用于在主命令中启动 Direct Connect 会话。
+ */
 const _pendingConnect: PendingConnect | undefined = feature('DIRECT_CONNECT')
   ? { url: undefined, authToken: undefined, dangerouslySkipPermissions: false }
   : undefined
 
-// Set by early argv processing when `claude assistant [sessionId]` is detected
-type PendingAssistantChat = { sessionId?: string; discover: boolean }
+/**
+ * 待处理的 Assistant Chat（助手聊天）会话信息。
+ * 由早期的 argv 处理设置，当检测到 `claude assistant [sessionId]` 时填充。
+ * 用于启动 KAIROS 助手模式。
+ */
 const _pendingAssistantChat: PendingAssistantChat | undefined = feature(
   'KAIROS',
 )
   ? { sessionId: undefined, discover: false }
   : undefined
 
-// `claude ssh <host> [dir]` — parsed from argv early (same pattern as
-// DIRECT_CONNECT above) so the main command path can pick it up and hand
-// the REPL an SSH-backed session instead of a local one.
+/**
+ * 待处理的 SSH 会话信息。
+ * 由早期的 argv 处理设置，当检测到 `claude ssh <host> [dir]` 时填充。
+ * 用于在远程主机上启动 Claude Code 会话，通过 SSH 隧道传输 API 认证。
+ *
+ * 支持的功能：
+ * - 指定远程主机和工作目录
+ * - 权限模式配置
+ * - --dangerously-skip-permissions 选项
+ * - --local 测试模式（在本地运行 CLI）
+ * - 转发额外 CLI 参数（--continue, --resume, --model）
+ */
 type PendingSSH = {
   host: string | undefined
   cwd: string | undefined
   permissionMode: string | undefined
   dangerouslySkipPermissions: boolean
-  /** --local: spawn the child CLI directly, skip ssh/probe/deploy. e2e test mode. */
+  /** --local: 直接启动子 CLI，跳过 ssh/probe/deploy。e2e 测试模式。 */
   local: boolean
-  /** Extra CLI args to forward to the remote CLI on initial spawn (--resume, -c). */
+  /** 转发到远程 CLI 的额外 CLI 参数（--resume, -c）。 */
   extraCliArgs: string[]
 }
+
+/**
+ * 待处理的 SSH 会话信息实例。
+ * 仅在 SSH_REMOTE 功能启用时创建。
+ */
 const _pendingSSH: PendingSSH | undefined = feature('SSH_REMOTE')
   ? {
       host: undefined,
