@@ -5,10 +5,10 @@ coverage
 .env
 *.log
 .idea
-.vscode
 *.suo
 *.lock
 src/utils/vendor/
+.package-lock.json
 
 # AI tool runtime directories
 .agents/

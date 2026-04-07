@@ -1,14 +1,15 @@
 {
-	"version": "0.2.0",
-	"configurations": [
-		{
-			"type": "bun",
-			"request": "attach",
-			"name": "Attach to Claude Code",
-			"url": "ws://localhost:8888/2dc3gzl5xot",
-			"preLaunchTask": "Start Claude Code TUI",
-			"stopOnEntry": false,
-			"internalConsoleOptions": "neverOpen"
-		}
-	]
+  "version": "0.2.0",
+  "configurations": [
+      {
+          "type": "bun",
+          "request": "launch",
+          "name": "Debug Bun",
+          "program": "${file}",
+          "args": [],
+          "cwd": "${workspaceFolder}",
+          "watchMode": false,
+          "stopOnEntry": false
+      }
+  ]
 }
