@@ -859,15 +859,21 @@ function loadSettingSourcesFromFlag(settingSourcesArg: string): void {
  * 主要处理 --settings 和 --setting-sources 两个标志。
  * 使用性能检查点来测量加载时间。
  */
+/**
+ * 提前加载配置信息。  
+ * 会在初始化 (init) 之前生效，确保配置选项（settings/settings-sources）被及时处理。
+ * 主要流程是提前解析 --settings 和 --setting-sources 两个命令行参数，
+ * 并将其传递给对应处理函数，保证全局设置在后续逻辑中都可以用。
+ */
 function eagerLoadSettings(): void {
   profileCheckpoint('eagerLoadSettings_start')
-  // Parse --settings flag early to ensure settings are loaded before init()
+  // 解析 --settings 标志，提前加载指定的配置文件路径
   const settingsFile = eagerParseCliFlag('--settings')
   if (settingsFile) {
     loadSettingsFromFlag(settingsFile)
   }
 
-  // Parse --setting-sources flag early to control which sources are loaded
+  // 解析 --setting-sources 标志，控制允许的配置加载来源
   const settingSourcesArg = eagerParseCliFlag('--setting-sources')
   if (settingSourcesArg !== undefined) {
     loadSettingSourcesFromFlag(settingSourcesArg)
@@ -1342,15 +1348,21 @@ async function run(): Promise<CommanderCommand> {
   // Create help config that sorts options by long option name.
   // Commander supports compareOptions at runtime but @commander-js/extra-typings
   // doesn't include it in the type definitions, so we use Object.assign to add it.
+  // 这个函数是创建一个 Commander.js 的帮助配置，配置 sortSubcommands 和 sortOptions 为 true，
+  // 并自定义 compareOptions 实现选项按长选项名（long name）字母序排序。
+  // 这样，帮助信息里的参数顺序会更加一致、易查找。
   function createSortedHelpConfig(): {
     sortSubcommands: true
     sortOptions: true
   } {
+    // 获取选项用于排序的关键字（优先使用 long name，没有就用 short name）
     const getOptionSortKey = (opt: Option): string =>
       opt.long?.replace(/^--/, '') ?? opt.short?.replace(/^-/, '') ?? ''
+    // 返回 Commander.js 帮助配置对象
     return Object.assign(
       { sortSubcommands: true, sortOptions: true } as const,
       {
+        // 按关键字字母序排列选项
         compareOptions: (a: Option, b: Option) =>
           getOptionSortKey(a).localeCompare(getOptionSortKey(b)),
       },
@@ -1375,6 +1387,7 @@ async function run(): Promise<CommanderCommand> {
       ensureKeychainPrefetchCompleted(),
     ])
     profileCheckpoint('preAction_after_mdm')
+    //遥测、配置、信任
     await init()
     profileCheckpoint('preAction_after_init')
 
@@ -1391,6 +1404,7 @@ async function run(): Promise<CommanderCommand> {
     // subcommands (doctor, mcp, plugin, auth) never call setup() and would
     // silently drop events on process.exit(). Both inits are idempotent.
     const { initSinks } = await import('./utils/sinks.js')
+    //分析日志
     initSinks()
     profileCheckpoint('preAction_after_sinks')
 
@@ -1825,25 +1839,26 @@ async function run(): Promise<CommanderCommand> {
     )
     .action(async (prompt, options) => {
       profileCheckpoint('action_handler_start')
-
-      // --bare = one-switch minimal mode. Sets SIMPLE so all the existing
-      // gates fire (CLAUDE.md, skills, hooks inside executeHooks, agent
-      // dir-walk). Must be set before setup() / any of the gated work runs.
+      console.log(prompt,'prompt')
+      console.log(options,'options')
+      // --bare = 单开关最小化模式。设置 SIMPLE 以便所有现有
+      // 门控生效（CLAUDE.md、skills、executeHooks 中的 hooks、agent
+      // dir-walk）。必须在 setup() / 任何门控工作运行之前设置。
       if ((options as { bare?: boolean }).bare) {
         process.env.CLAUDE_CODE_SIMPLE = '1'
       }
 
-      // Ignore "code" as a prompt - treat it the same as no prompt
+      // 忽略 "code" 作为提示词 - 与没有提示词同等处理
       if (prompt === 'code') {
         logEvent('tengu_code_prompt_ignored', {})
         // biome-ignore lint/suspicious/noConsole:: intentional console output
         console.warn(
-          chalk.yellow('Tip: You can launch Claude Code with just `claude`'),
+          chalk.yellow('提示: 你可以直接用 `claude` 启动 Claude Code'),
         )
         prompt = undefined
       }
 
-      // Log event for any single-word prompt
+      // 记录任何单个单词提示词的事件
       if (
         prompt &&
         typeof prompt === 'string' &&
@@ -1853,21 +1868,20 @@ async function run(): Promise<CommanderCommand> {
         logEvent('tengu_single_word_prompt', { length: prompt.length })
       }
 
-      // Assistant mode: when .claude/settings.json has assistant: true AND
-      // the tengu_kairos GrowthBook gate is on, force brief on. Permission
-      // mode is left to the user — settings defaultMode or --permission-mode
-      // apply as normal. REPL-typed messages already default to 'next'
-      // priority (messageQueueManager.enqueue) so they drain mid-turn between
-      // tool calls. SendUserMessage (BriefTool) is enabled via the brief env
-      // var. SleepTool stays disabled (its isEnabled() gates on proactive).
-      // kairosEnabled is computed once here and reused at the
-      // getAssistantSystemPromptAddendum() call site further down.
+      // 助手模式：当 .claude/settings.json 中 assistant: true 且
+      // tengu_kairos GrowthBook gate 开启时，强制开启 brief。权限
+      // 模式由用户决定 - 设置中的 defaultMode 或 --permission-mode
+      // 正常应用。REPL 输入的消息已默认为 'next'
+      // 优先级（messageQueueManager.enqueue），因此在工具
+      // 调用之间的轮次中消耗。SendUserMessage（BriefTool）通过 brief env
+      // 变量启用。SleepTool 保持禁用（其 isEnabled() 依赖于 proactive）。
+      // kairosEnabled 在此计算一次，在下面
+      // getAssistantSystemPromptAddendum() 调用处重用。
       //
-      // Trust gate: .claude/settings.json is attacker-controllable in an
-      // untrusted clone. We run ~1000 lines before showSetupScreens() shows
-      // the trust dialog, and by then we've already appended
-      // .claude/agents/assistant.md to the system prompt. Refuse to activate
-      // until the directory has been explicitly trusted.
+      // 信任门控：.claude/settings.json 在不受信任的克隆中可被攻击者控制。
+      // 我们在 showSetupScreens() 显示信任对话框之前运行了约 1000 行代码，
+      // 到那时我们已经将
+      // .claude/agents/assistant.md 追加到系统提示词。在目录被显式信任之前拒绝激活。
       let kairosEnabled = false
       let assistantTeamContext:
         | Awaited<
@@ -1881,19 +1895,19 @@ async function run(): Promise<CommanderCommand> {
         (options as { assistant?: boolean }).assistant &&
         assistantModule
       ) {
-        // --assistant (Agent SDK daemon mode): force the latch before
-        // isAssistantMode() runs below. The daemon has already checked
-        // entitlement — don't make the child re-check tengu_kairos.
+        // --assistant（Agent SDK 守护进程模式）：在下面的
+        // isAssistantMode() 运行之前强制闩锁。守护进程已检查过
+        // entitlement - 不需要让子进程重新检查 tengu_kairos。
         assistantModule.markAssistantForced()
       }
       if (
         feature('KAIROS') &&
         assistantModule?.isAssistantMode() &&
-        // Spawned teammates share the leader's cwd + settings.json, so
-        // isAssistantMode() is true for them too. --agent-id being set
-        // means we ARE a spawned teammate (extractTeammateOptions runs
-        // ~170 lines later so check the raw commander option) — don't
-        // re-init the team or override teammateMode/proactive/brief.
+        // 生成的 teammates 共享 leader 的 cwd + settings.json，所以
+        // isAssistantMode() 对它们也为 true。--agent-id 被设置
+        // 意味着我们是生成的 teammate（extractTeammateOptions 在
+        // 约 170 行后运行，所以这里检查原始 commander 选项）- 不要
+        // 重新初始化团队或覆盖 teammateMode/proactive/brief。
         !(options as { agentId?: unknown }).agentId &&
         kairosGate
       ) {
@@ -1901,14 +1915,13 @@ async function run(): Promise<CommanderCommand> {
           // biome-ignore lint/suspicious/noConsole:: intentional console output
           console.warn(
             chalk.yellow(
-              'Assistant mode disabled: directory is not trusted. Accept the trust dialog and restart.',
+              '助手模式已禁用：目录未受信任。请接受信任对话框并重启。',
             ),
           )
         } else {
-          // Blocking gate check — returns cached `true` instantly; if disk
-          // cache is false/missing, lazily inits GrowthBook and fetches fresh
-          // (max ~5s). --assistant skips the gate entirely (daemon is
-          // pre-entitled).
+          // 阻塞式门控检查 - 立即返回缓存的 `true`；如果磁盘
+          // 缓存为 false/缺失，则惰性初始化 GrowthBook 并获取新值
+          // （最多约 5 秒）。--assistant 完全跳过门控（守护进程已预授权）。
           kairosEnabled =
             assistantModule.isAssistantForced() ||
             (await kairosGate.isKairosEnabled())
@@ -1916,10 +1929,10 @@ async function run(): Promise<CommanderCommand> {
             const opts = options as { brief?: boolean }
             opts.brief = true
             setKairosActive(true)
-            // Pre-seed an in-process team so Agent(name: "foo") spawns
-            // teammates without TeamCreate. Must run BEFORE setup() captures
-            // the teammateMode snapshot (initializeAssistantTeam calls
-            // setCliTeammateModeOverride internally).
+            // 预先初始化进程内团队，以便 Agent(name: "foo") 无需 TeamCreate
+            // 即可生成 teammates。必须在 setup() 捕获
+            // teammateMode 快照之前运行（initializeAssistantTeam 内部调用
+            // setCliTeammateModeOverride）。
             assistantTeamContext =
               await assistantModule.initializeAssistantTeam()
           }
@@ -1949,7 +1962,7 @@ async function run(): Promise<CommanderCommand> {
         seedEarlyInput(options.prefill)
       }
 
-      // Promise for file downloads - started early, awaited before REPL renders
+      // 文件下载的 Promise - 尽早启动，在 REPL 渲染之前等待
       let fileDownloadPromise: Promise<DownloadResult[]> | undefined
 
       const agentsJson = options.agents
@@ -1958,11 +1971,11 @@ async function run(): Promise<CommanderCommand> {
         process.env.CLAUDE_CODE_AGENT = agentCli
       }
 
-      // NOTE: LSP manager initialization is intentionally deferred until after
-      // the trust dialog is accepted. This prevents plugin LSP servers from
-      // executing code in untrusted directories before user consent.
+      // 注意：LSP 管理器初始化故意延迟到
+      // 信任对话框被接受之后。这样可以防止插件 LSP 服务器在用户同意之前
+      // 在不受信任的目录中执行代码。
 
-      // Extract these separately so they can be modified if needed
+      // 分别提取这些变量，以便在需要时进行修改
       let outputFormat = options.outputFormat
       let inputFormat = options.inputFormat
       let verbose = options.verbose ?? getGlobalConfig().verbose
@@ -1971,10 +1984,10 @@ async function run(): Promise<CommanderCommand> {
       const initOnly = options.initOnly ?? false
       const maintenance = options.maintenance ?? false
 
-      // Extract disable slash commands flag
+      // 提取禁用斜杠命令标志
       const disableSlashCommands = options.disableSlashCommands || false
 
-      // Extract tasks mode options (ant-only)
+      // 提取 tasks 模式选项（仅 ant）
       const tasksOption =
         process.env.USER_TYPE === 'ant' &&
         (options as { tasks?: boolean | string }).tasks
@@ -1987,8 +2000,8 @@ async function run(): Promise<CommanderCommand> {
         process.env.CLAUDE_CODE_TASK_LIST_ID = taskListId
       }
 
-      // Extract worktree option
-      // worktree can be true (flag without value) or a string (custom name or PR reference)
+      // 提取 worktree 选项
+      // worktree 可以是 true（无值的标志）或字符串（自定义名称或 PR 引用）
       const worktreeOption = isWorktreeModeEnabled()
         ? (options as { worktree?: boolean | string }).worktree
         : undefined
@@ -1996,21 +2009,21 @@ async function run(): Promise<CommanderCommand> {
         typeof worktreeOption === 'string' ? worktreeOption : undefined
       const worktreeEnabled = worktreeOption !== undefined
 
-      // Check if worktree name is a PR reference (#N or GitHub PR URL)
+      // 检查 worktree 名称是否是 PR 引用（#N 或 GitHub PR URL）
       let worktreePRNumber: number | undefined
       if (worktreeName) {
         const prNum = parsePRReference(worktreeName)
         if (prNum !== null) {
           worktreePRNumber = prNum
-          worktreeName = undefined // slug will be generated in setup()
+          worktreeName = undefined // slug 将在 setup() 中生成
         }
       }
 
-      // Extract tmux option (requires --worktree)
+      // 提取 tmux 选项（需要 --worktree）
       const tmuxEnabled =
         isWorktreeModeEnabled() && (options as { tmux?: boolean }).tmux === true
 
-      // Validate tmux option
+      // 验证 tmux 选项
       if (tmuxEnabled) {
         if (!worktreeEnabled) {
           process.stderr.write(chalk.red('Error: --tmux requires --worktree\n'))
@@ -2032,16 +2045,16 @@ async function run(): Promise<CommanderCommand> {
         }
       }
 
-      // Extract teammate options (for tmux-spawned agents)
-      // Declared outside the if block so it's accessible later for system prompt addendum
+      // 提取 teammate 选项（用于 tmux 生成的 agents）
+      // 在 if 块外部声明，以便稍后用于系统提示词追加
       let storedTeammateOpts: TeammateOptions | undefined
       if (isAgentSwarmsEnabled()) {
-        // Extract agent identity options (for tmux-spawned agents)
-        // These replace the CLAUDE_CODE_* environment variables
+        // 提取 agent 身份选项（用于 tmux 生成的 agents）
+        // 这些替换 CLAUDE_CODE_* 环境变量
         const teammateOpts = extractTeammateOptions(options)
         storedTeammateOpts = teammateOpts
 
-        // If any teammate identity option is provided, all three required ones must be present
+        // 如果提供了任何 teammate 身份选项，则必须提供全部三个必需的选项
         const hasAnyTeammateOpt =
           teammateOpts.agentId ||
           teammateOpts.agentName ||
@@ -2054,13 +2067,13 @@ async function run(): Promise<CommanderCommand> {
         if (hasAnyTeammateOpt && !hasAllRequiredTeammateOpts) {
           process.stderr.write(
             chalk.red(
-              'Error: --agent-id, --agent-name, and --team-name must all be provided together\n',
+              '错误：--agent-id、--agent-name 和 --team-name 必须一起提供\n',
             ),
           )
           process.exit(1)
         }
 
-        // If teammate identity is provided via CLI, set up dynamicTeamContext
+        // 如果通过 CLI 提供了 teammate 身份，则设置 dynamicTeamContext
         if (
           teammateOpts.agentId &&
           teammateOpts.agentName &&
@@ -2076,8 +2089,8 @@ async function run(): Promise<CommanderCommand> {
           })
         }
 
-        // Set teammate mode CLI override if provided
-        // This must be done before setup() captures the snapshot
+        // 如果提供了 teammate 模式 CLI 覆盖，则设置
+        // 这必须在 setup() 捕获快照之前完成
         if (teammateOpts.teammateMode) {
           getTeammateModeSnapshot().setCliTeammateModeOverride?.(
             teammateOpts.teammateMode,
@@ -2085,54 +2098,53 @@ async function run(): Promise<CommanderCommand> {
         }
       }
 
-      // Extract remote sdk options
+      // 提取远程 SDK 选项
       const sdkUrl = (options as { sdkUrl?: string }).sdkUrl ?? undefined
 
-      // Allow env var to enable partial messages (used by sandbox gateway for baku)
+      // 允许环境变量启用部分消息（由 sandbox gateway 用于 baku）
       const effectiveIncludePartialMessages =
         includePartialMessages ||
         isEnvTruthy(process.env.CLAUDE_CODE_INCLUDE_PARTIAL_MESSAGES)
 
-      // Enable all hook event types when explicitly requested via SDK option
-      // or when running in CLAUDE_CODE_REMOTE mode (CCR needs them).
-      // Without this, only SessionStart and Setup events are emitted.
+      // 通过 SDK 选项显式请求或以 CLAUDE_CODE_REMOTE 模式运行时启用所有 hook 事件类型。
+      // 没有这个，只有 SessionStart 和 Setup 事件被发出。
       if (includeHookEvents || isEnvTruthy(process.env.CLAUDE_CODE_REMOTE)) {
         setAllHookEventsEnabled(true)
       }
 
-      // Auto-set input/output formats, verbose mode, and print mode when SDK URL is provided
+      // 提供 SDK URL 时自动设置输入/输出格式、详细模式和打印模式
       if (sdkUrl) {
-        // If SDK URL is provided, automatically use stream-json formats unless explicitly set
+        // 如果提供了 SDK URL，自动使用 stream-json 格式除非显式设置
         if (!inputFormat) {
           inputFormat = 'stream-json'
         }
         if (!outputFormat) {
           outputFormat = 'stream-json'
         }
-        // Auto-enable verbose mode unless explicitly disabled or already set
+        // 自动启用详细模式，除非显式禁用或已设置
         if (options.verbose === undefined) {
           verbose = true
         }
-        // Auto-enable print mode unless explicitly disabled
+        // 自动启用打印模式，除非显式禁用
         if (!options.print) {
           print = true
         }
       }
 
-      // Extract teleport option
+      // 提取 teleport 选项
       const teleport =
         (options as { teleport?: string | true }).teleport ?? null
 
-      // Extract remote option (can be true if no description provided, or a string)
+      // 提取远程选项（如果没有提供描述可以是 true，或者是字符串）
       const remoteOption = (options as { remote?: string | true }).remote
       const remote = remoteOption === true ? '' : (remoteOption ?? null)
 
-      // Extract --remote-control / --rc flag (enable bridge in interactive session)
+      // 提取 --remote-control / --rc 标志（启用交互式会话中的桥接）
       const remoteControlOption =
         (options as { remoteControl?: string | true }).remoteControl ??
         (options as { rc?: string | true }).rc
-      // Actual bridge check is deferred to after showSetupScreens() so that
-      // trust is established and GrowthBook has auth headers.
+      // 实际的桥接检查延迟到 showSetupScreens() 之后，以便
+      // 信任被建立且 GrowthBook 拥有 auth headers。
       let remoteControl = false
       const remoteControlName =
         typeof remoteControlOption === 'string' &&
@@ -2140,37 +2152,37 @@ async function run(): Promise<CommanderCommand> {
           ? remoteControlOption
           : undefined
 
-      // Validate session ID if provided
+      // 如果提供了 session ID，则验证
       if (sessionId) {
-        // Check for conflicting flags
-        // --session-id can be used with --continue or --resume when --fork-session is also provided
-        // (to specify a custom ID for the forked session)
+        // 检查冲突的标志
+        // --session-id 可以与 --continue 或 --resume 一起使用，但必须同时提供 --fork-session
+        // （用于为分叉的会话指定自定义 ID）
         if ((options.continue || options.resume) && !options.forkSession) {
           process.stderr.write(
             chalk.red(
-              'Error: --session-id can only be used with --continue or --resume if --fork-session is also specified.\n',
+              '错误：--session-id 只能与 --continue 或 --resume 一起使用，且必须同时指定 --fork-session。\n',
             ),
           )
           process.exit(1)
         }
 
-        // When --sdk-url is provided (bridge/remote mode), the session ID is a
-        // server-assigned tagged ID (e.g. "session_local_01...") rather than a
-        // UUID. Skip UUID validation and local existence checks in that case.
+        // 当提供了 --sdk-url（桥接/远程模式）时，session ID 是
+        // 服务器分配的带标签的 ID（例如 "session_local_01..."）而不是
+        // UUID。在这种情况下跳过 UUID 验证和本地存在性检查。
         if (!sdkUrl) {
           const validatedSessionId = validateUuid(sessionId)
           if (!validatedSessionId) {
             process.stderr.write(
-              chalk.red('Error: Invalid session ID. Must be a valid UUID.\n'),
+              chalk.red('错误：无效的 session ID。必须是有效的 UUID。\n'),
             )
             process.exit(1)
           }
 
-          // Check if session ID already exists
+          // 检查 session ID 是否已存在
           if (sessionIdExists(validatedSessionId)) {
             process.stderr.write(
               chalk.red(
-                `Error: Session ID ${validatedSessionId} is already in use.\n`,
+                `错误：Session ID ${validatedSessionId} 已被使用。\n`,
               ),
             )
             process.exit(1)
@@ -2178,28 +2190,28 @@ async function run(): Promise<CommanderCommand> {
         }
       }
 
-      // Download file resources if specified via --file flag
+      // 如果通过 --file 标志指定了文件资源，则下载
       const fileSpecs = (options as { file?: string[] }).file
       if (fileSpecs && fileSpecs.length > 0) {
-        // Get session ingress token (provided by EnvManager via CLAUDE_CODE_SESSION_ACCESS_TOKEN)
+        // 获取 session ingress token（由 EnvManager 通过 CLAUDE_CODE_SESSION_ACCESS_TOKEN 提供）
         const sessionToken = getSessionIngressAuthToken()
         if (!sessionToken) {
           process.stderr.write(
             chalk.red(
-              'Error: Session token required for file downloads. CLAUDE_CODE_SESSION_ACCESS_TOKEN must be set.\n',
+              '错误：文件下载需要 session token。必须设置 CLAUDE_CODE_SESSION_ACCESS_TOKEN。\n',
             ),
           )
           process.exit(1)
         }
 
-        // Resolve session ID: prefer remote session ID, fall back to internal session ID
+        // 解析 session ID：优先使用远程 session ID，回退到内部 session ID
         const fileSessionId =
           process.env.CLAUDE_CODE_REMOTE_SESSION_ID || getSessionId()
 
         const files = parseFileSpecs(fileSpecs)
         if (files.length > 0) {
-          // Use ANTHROPIC_BASE_URL if set (by EnvManager), otherwise use OAuth config
-          // This ensures consistency with session ingress API in all environments
+          // 如果设置了 ANTHROPIC_BASE_URL（由 EnvManager 设置），则使用它；否则使用 OAuth 配置
+          // 这确保了所有环境中与 session ingress API 的一致性
           const config: FilesApiConfig = {
             baseUrl:
               process.env.ANTHROPIC_BASE_URL || getOauthConfig().BASE_API_URL,
@@ -2207,31 +2219,31 @@ async function run(): Promise<CommanderCommand> {
             sessionId: fileSessionId,
           }
 
-          // Start download without blocking startup - await before REPL renders
+          // 启动下载但不阻塞启动 - 在 REPL 渲染之前等待
           fileDownloadPromise = downloadSessionFiles(files, config)
         }
       }
 
-      // Get isNonInteractiveSession from state (was set before init())
+      // 从状态获取 isNonInteractiveSession（在 init() 之前设置）
       const isNonInteractiveSession = getIsNonInteractiveSession()
 
-      // Validate that fallback model is different from main model
+      // 验证 fallback 模型与主模型不同
       if (fallbackModel && options.model && fallbackModel === options.model) {
         process.stderr.write(
           chalk.red(
-            'Error: Fallback model cannot be the same as the main model. Please specify a different model for --fallback-model.\n',
+            '错误：Fallback 模型不能与主模型相同。请为 --fallback-model 指定不同的模型。\n',
           ),
         )
         process.exit(1)
       }
 
-      // Handle system prompt options
+      // 处理系统提示词选项
       let systemPrompt = options.systemPrompt
       if (options.systemPromptFile) {
         if (options.systemPrompt) {
           process.stderr.write(
             chalk.red(
-              'Error: Cannot use both --system-prompt and --system-prompt-file. Please use only one.\n',
+              '错误：不能同时使用 --system-prompt 和 --system-prompt-file。请只使用其中一个。\n',
             ),
           )
           process.exit(1)
@@ -2245,27 +2257,27 @@ async function run(): Promise<CommanderCommand> {
           if (code === 'ENOENT') {
             process.stderr.write(
               chalk.red(
-                `Error: System prompt file not found: ${resolve(options.systemPromptFile)}\n`,
+                `错误：系统提示词文件未找到：${resolve(options.systemPromptFile)}\n`,
               ),
             )
             process.exit(1)
           }
           process.stderr.write(
             chalk.red(
-              `Error reading system prompt file: ${errorMessage(error)}\n`,
+              `错误：读取系统提示词文件失败：${errorMessage(error)}\n`,
             ),
           )
           process.exit(1)
         }
       }
 
-      // Handle append system prompt options
+      // 处理追加系统提示词选项
       let appendSystemPrompt = options.appendSystemPrompt
       if (options.appendSystemPromptFile) {
         if (options.appendSystemPrompt) {
           process.stderr.write(
             chalk.red(
-              'Error: Cannot use both --append-system-prompt and --append-system-prompt-file. Please use only one.\n',
+              '错误：不能同时使用 --append-system-prompt 和 --append-system-prompt-file。请只使用其中一个。\n',
             ),
           )
           process.exit(1)
@@ -2279,21 +2291,21 @@ async function run(): Promise<CommanderCommand> {
           if (code === 'ENOENT') {
             process.stderr.write(
               chalk.red(
-                `Error: Append system prompt file not found: ${resolve(options.appendSystemPromptFile)}\n`,
+                `错误：追加系统提示词文件未找到：${resolve(options.appendSystemPromptFile)}\n`,
               ),
             )
             process.exit(1)
           }
           process.stderr.write(
             chalk.red(
-              `Error reading append system prompt file: ${errorMessage(error)}\n`,
+              `错误：读取追加系统提示词文件失败：${errorMessage(error)}\n`,
             ),
           )
           process.exit(1)
         }
       }
 
-      // Add teammate-specific system prompt addendum for tmux teammates
+      // 为 tmux teammates 添加特定于 teammate 的系统提示词附录
       if (
         isAgentSwarmsEnabled() &&
         storedTeammateOpts?.agentId &&
@@ -2313,15 +2325,15 @@ async function run(): Promise<CommanderCommand> {
           dangerouslySkipPermissions,
         })
 
-      // Store session bypass permissions mode for trust dialog check
+      // 存储会话绕过权限模式用于信任对话框检查
       setSessionBypassPermissionsMode(permissionMode === 'bypassPermissions')
       if (feature('TRANSCRIPT_CLASSIFIER')) {
-        // autoModeFlagCli is the "did the user intend auto this session" signal.
-        // Set when: --enable-auto-mode, --permission-mode auto, resolved mode
-        // is auto, OR settings defaultMode is auto but the gate denied it
-        // (permissionMode resolved to default with no explicit CLI override).
-        // Used by verifyAutoModeGateAccess to decide whether to notify on
-        // auto-unavailable, and by tengu_auto_mode_config opt-in carousel.
+        // autoModeFlagCli 是"用户是否打算本次会话使用 auto"的信号。
+        // 在以下情况下设置：--enable-auto-mode、--permission-mode auto、解析的模式
+        // 是 auto，或者设置 defaultMode 是 auto 但 gate 拒绝了
+        // （permissionMode 解析为默认值且没有显式 CLI 覆盖）。
+        // 由 verifyAutoModeGateAccess 用于决定在 auto 不可用时是否通知，
+        // 以及由 tengu_auto_mode_config opt-in 轮播使用。
         if (
           (options as { enableAutoMode?: boolean }).enableAutoMode ||
           permissionModeCli === 'auto' ||
@@ -2332,11 +2344,11 @@ async function run(): Promise<CommanderCommand> {
         }
       }
 
-      // Parse the MCP config files/strings if provided
+      // 解析提供的 MCP 配置文件/字符串
       let dynamicMcpConfig: Record<string, ScopedMcpServerConfig> = {}
 
       if (mcpConfig && mcpConfig.length > 0) {
-        // Process mcpConfig array
+        // 处理 mcpConfig 数组
         const processedConfigs = mcpConfig
           .map(config => config.trim())
           .filter(config => config.length > 0)
@@ -2348,7 +2360,7 @@ async function run(): Promise<CommanderCommand> {
           let configs: Record<string, McpServerConfig> | null = null
           let errors: ValidationError[] = []
 
-          // First try to parse as JSON string
+          // 首先尝试作为 JSON 字符串解析
           const parsedJson = safeParseJSON(configItem)
           if (parsedJson) {
             const result = parseMcpConfig({
@@ -2363,7 +2375,7 @@ async function run(): Promise<CommanderCommand> {
               errors = result.errors
             }
           } else {
-            // Try as file path
+            // 尝试作为文件路径
             const configPath = resolve(configItem)
             const result = parseMcpConfigFromFilePath({
               filePath: configPath,
@@ -2380,7 +2392,7 @@ async function run(): Promise<CommanderCommand> {
           if (errors.length > 0) {
             allErrors.push(...errors)
           } else if (configs) {
-            // Merge configs, later ones override earlier ones
+            // 合并配置，后面的覆盖前面的
             allConfigs = { ...allConfigs, ...configs }
           }
         }
@@ -2390,70 +2402,65 @@ async function run(): Promise<CommanderCommand> {
             .map(err => `${err.path ? err.path + ': ' : ''}${err.message}`)
             .join('\n')
           logForDebugging(
-            `--mcp-config validation failed (${allErrors.length} errors): ${formattedErrors}`,
+            `--mcp-config 验证失败（${allErrors.length} 个错误）：${formattedErrors}`,
             { level: 'error' },
           )
           process.stderr.write(
-            `Error: Invalid MCP configuration:\n${formattedErrors}\n`,
+            `错误：无效的 MCP 配置：\n${formattedErrors}\n`,
           )
           process.exit(1)
         }
 
         if (Object.keys(allConfigs).length > 0) {
-          // SDK hosts (Nest/Desktop) own their server naming and may reuse
-          // built-in names — skip reserved-name checks for type:'sdk'.
+          // SDK 宿主（Nest/Desktop）拥有自己的服务器命名，可能会重用
+          // 内置名称 - 对 type:'sdk' 跳过保留名称检查。
           const nonSdkConfigNames = Object.entries(allConfigs)
             .filter(([, config]) => config.type !== 'sdk')
             .map(([name]) => name)
 
           let reservedNameError: string | null = null
           if (nonSdkConfigNames.some(isClaudeInChromeMCPServer)) {
-            reservedNameError = `Invalid MCP configuration: "${CLAUDE_IN_CHROME_MCP_SERVER_NAME}" is a reserved MCP name.`
+            reservedNameError = `无效的 MCP 配置："${CLAUDE_IN_CHROME_MCP_SERVER_NAME}" 是保留的 MCP 名称。`
           } else if (feature('CHICAGO_MCP')) {
             const { isComputerUseMCPServer, COMPUTER_USE_MCP_SERVER_NAME } =
               await import('src/utils/computerUse/common.js')
             if (nonSdkConfigNames.some(isComputerUseMCPServer)) {
-              reservedNameError = `Invalid MCP configuration: "${COMPUTER_USE_MCP_SERVER_NAME}" is a reserved MCP name.`
+              reservedNameError = `无效的 MCP 配置："${COMPUTER_USE_MCP_SERVER_NAME}" 是保留的 MCP 名称。`
             }
           }
           if (reservedNameError) {
-            // stderr+exit(1) — a throw here becomes a silent unhandled
-            // rejection in stream-json mode (void main() in cli.tsx).
-            process.stderr.write(`Error: ${reservedNameError}\n`)
+            // stderr+exit(1) - 在这里 throw 会在 stream-json 模式下变成静默的未处理拒绝（cli.tsx 中的 void main()）。
+            process.stderr.write(`错误：${reservedNameError}\n`)
             process.exit(1)
           }
 
-          // Add dynamic scope to all configs. type:'sdk' entries pass through
-          // unchanged — they're extracted into sdkMcpConfigs downstream and
-          // passed to print.ts. The Python SDK relies on this path (it doesn't
-          // send sdkMcpServers in the initialize message). Dropping them here
-          // broke Coworker (inc-5122). The policy filter below already exempts
-          // type:'sdk', and the entries are inert without an SDK transport on
-          // stdin, so there's no bypass risk from letting them through.
+          // 为所有配置添加 dynamic scope。type:'sdk' 条目原样传递 - 它们在下游被提取到 sdkMcpConfigs
+          // 并传递给 print.ts。Python SDK 依赖于此路径（它不在 initialize 消息中发送 sdkMcpServers）。
+          // 这里丢弃它们会破坏 Coworker (inc-5122)。下面的策略过滤器已经豁免了
+          // type:'sdk'，且条目在没有 stdin 上的 SDK 传输时是惰性的，
+          // 所以让它们通过没有绕过风险。
           const scopedConfigs = mapValues(allConfigs, config => ({
             ...config,
             scope: 'dynamic' as const,
           }))
 
-          // Enforce managed policy (allowedMcpServers / deniedMcpServers) on
-          // --mcp-config servers. Without this, the CLI flag bypasses the
-          // enterprise allowlist that user/project/local configs go through in
-          // getClaudeCodeMcpConfigs — callers spread dynamicMcpConfig back on
-          // top of filtered results. Filter here at the source so all
-          // downstream consumers see the policy-filtered set.
+          // 在 --mcp-config 服务器上强制执行托管策略（allowedMcpServers / deniedMcpServers）。
+          // 没有这个，CLI 标志会绕过企业允许列表，而 user/project/local 配置会通过
+          // getClaudeCodeMcpConfigs - 调用者将 dynamicMcpConfig 展开到过滤结果之上。
+          // 在源头过滤，以便所有下游消费者看到策略过滤后的集合。
           const { allowed, blocked } = filterMcpServersByPolicy(scopedConfigs)
           if (blocked.length > 0) {
             process.stderr.write(
-              `Warning: MCP ${plural(blocked.length, 'server')} blocked by enterprise policy: ${blocked.join(', ')}\n`,
+              `警告：MCP ${plural(blocked.length, 'server')} 被企业策略阻止：${blocked.join(', ')}\n`,
             )
           }
           dynamicMcpConfig = { ...dynamicMcpConfig, ...allowed }
         }
       }
 
-      // Extract Claude in Chrome option and enforce claude.ai subscriber check (unless user is ant)
+      // 提取 Chrome 中的 Claude 选项并强制 claude.ai 订阅者检查（除非用户是 ant）
       const chromeOpts = options as { chrome?: boolean }
-      // Store the explicit CLI flag so teammates can inherit it
+      // 存储显式 CLI 标志，以便 teammates 可以继承
       setChromeFlagOverride(chromeOpts.chrome)
       const enableClaudeInChrome =
         shouldEnableClaudeInChrome(chromeOpts.chrome) &&
@@ -2507,51 +2514,47 @@ async function run(): Promise<CommanderCommand> {
             ? `${appendSystemPrompt}\n\n${hint}`
             : hint
         } catch (error) {
-          // Silently skip any errors for the auto-enable
-          logForDebugging(`[Claude in Chrome] Error (auto-enable): ${error}`)
+          // 自动启用时静默跳过任何错误
+          logForDebugging(`[Claude in Chrome] 错误（自动启用）：${error}`)
         }
       }
 
-      // Extract strict MCP config flag
+      // 提取严格 MCP 配置标志
       const strictMcpConfig = options.strictMcpConfig || false
 
-      // Check if enterprise MCP configuration exists. When it does, only allow dynamic MCP
-      // configs that contain special server types (sdk)
+      // 检查是否存在企业 MCP 配置。如果存在，只允许包含特殊服务器类型（sdk）的动态 MCP 配置
       if (doesEnterpriseMcpConfigExist()) {
         if (strictMcpConfig) {
           process.stderr.write(
             chalk.red(
-              'You cannot use --strict-mcp-config when an enterprise MCP config is present',
+              '当存在企业 MCP 配置时，不能使用 --strict-mcp-config',
             ),
           )
           process.exit(1)
         }
 
-        // For --mcp-config, allow if all servers are internal types (sdk)
+        // 对于 --mcp-config，如果所有服务器都是内部类型（sdk）则允许
         if (
           dynamicMcpConfig &&
           !areMcpConfigsAllowedWithEnterpriseMcpConfig(dynamicMcpConfig)
         ) {
           process.stderr.write(
             chalk.red(
-              'You cannot dynamically configure MCP servers when an enterprise MCP config is present',
+              '当存在企业 MCP 配置时，不能动态配置 MCP 服务器',
             ),
           )
           process.exit(1)
         }
       }
 
-      // chicago MCP: guarded Computer Use (app allowlist + frontmost gate +
-      // SCContentFilter screenshots). Ant-only, GrowthBook-gated — failures
-      // are silent (this is dogfooding). Platform + interactive checks inline
-      // so non-macOS / print-mode ants skip the heavy @ant/computer-use-mcp
-      // import entirely. gates.js is light (type-only package import).
+      // chicago MCP：有门控的 Computer Use（应用白名单 + frontmost gate + SCContentFilter 截图）。
+      // 仅 ant，GrowthBook 门控 - 失败是静默的（这是自测）。平台 + 交互式检查内联，
+      // 因此非 macOS / print 模式的 ants 完全跳过重的 @ant/computer-use-mcp 导入。
+      // gates.js 很轻量（仅类型包导入）。
       //
-      // Placed AFTER the enterprise-MCP-config check: that check rejects any
-      // dynamicMcpConfig entry with `type !== 'sdk'`, and our config is
-      // `type: 'stdio'`. An enterprise-config ant with the GB gate on would
-      // otherwise process.exit(1). Chrome has the same latent issue but has
-      // shipped without incident; chicago places itself correctly.
+      // 放在企业 MCP 配置检查之后：该检查拒绝任何动态 MCP 配置条目 `type !== 'sdk'`，
+      // 而我们的配置是 `type: 'stdio'`。带有 GB gate 的企业配置 ant 否则会 process.exit(1)。
+      // Chrome 有同样的潜在问题但已发货无恙；chicago 正确放置了自己。
       if (
         feature('CHICAGO_MCP') &&
         getPlatform() !== 'unknown' &&
@@ -2576,24 +2579,21 @@ async function run(): Promise<CommanderCommand> {
         }
       }
 
-      // Store additional directories for CLAUDE.md loading (controlled by env var)
+      // 存储额外的目录用于 CLAUDE.md 加载（由 env var 控制）
       setAdditionalDirectoriesForClaudeMd(addDir)
 
-      // Channel server allowlist from --channels flag — servers whose
-      // inbound push notifications should register this session. The option
-      // is added inside a feature() block so TS doesn't know about it
-      // on the options type — same pattern as --assistant at main.tsx:1824.
-      // devChannels is deferred: showSetupScreens shows a confirmation dialog
-      // and only appends to allowedChannels on accept.
+      // 来自 --channels 标志的通道服务器允许列表 - 其入站推送通知应注册此会话的服务器。
+      // 选项添加在 feature() 块内，以便 TS 在选项类型上不知道它
+      // - 与 main.tsx:1824 处的 --assistant 相同的模式。
+      // devChannels 延迟处理：showSetupScreens 显示确认对话框，
+      // 只在用户接受时追加到 allowedChannels。
       let devChannels: ChannelEntry[] | undefined
       if (feature('KAIROS') || feature('KAIROS_CHANNELS')) {
-        // Parse plugin:name@marketplace / server:Y tags into typed entries.
-        // Tag decides trust model downstream: plugin-kind hits marketplace
-        // verification + GrowthBook allowlist, server-kind always fails
-        // allowlist (schema is plugin-only) unless dev flag is set.
-        // Untagged or marketplace-less plugin entries are hard errors —
-        // silently not-matching in the gate would look like channels are
-        // "on" but nothing ever fires.
+        // 将 plugin:name@marketplace / server:Y 标签解析为类型化条目。
+        // 标签决定下游的信任模型：plugin-kind 触发市场验证 + GrowthBook 允许列表，
+        // server-kind 除非设置了 dev 标志，否则总是无法通过允许列表（schema 仅限 plugin）。
+        // 无标签或无市场的 plugin 条目是硬错误 -
+        // 在 gate 中静默不匹配看起来像是通道"开着"但永远不会触发。
         const parseChannelEntries = (
           raw: string[],
           flag: string,
@@ -2656,12 +2656,10 @@ async function run(): Promise<CommanderCommand> {
             )
           }
         }
-        // Flag-usage telemetry. Plugin identifiers are logged (same tier as
-        // tengu_plugin_installed — public-registry-style names); server-kind
-        // names are not (MCP-server-name tier, opt-in-only elsewhere).
-        // Per-server gate outcomes land in tengu_mcp_channel_gate once
-        // servers connect. Dev entries go through a confirmation dialog after
-        // this — dev_plugins captures what was typed, not what was accepted.
+        // 标志使用遥测。插件标识符被记录（与 tengu_plugin_installed 相同级别 -
+        // public-registry-style 名称）；server-kind 名称不是（仅在 opt-in 处记录的 MCP-server-name 级别）。
+        // 每个服务器的 gate 结果在服务器连接后落在 tengu_mcp_channel_gate。Dev 条目在此之后经过确认对话框 -
+        // dev_plugins 捕获输入的内容，而不是被接受的内容。
         if (channelEntries.length > 0 || (devChannels?.length ?? 0) > 0) {
           const joinPluginIds = (entries: ChannelEntry[]) => {
             const ids = entries.flatMap(e =>
@@ -2684,12 +2682,11 @@ async function run(): Promise<CommanderCommand> {
         }
       }
 
-      // SDK opt-in for SendUserMessage via --tools. All sessions require
-      // explicit opt-in; listing it in --tools signals intent. Runs BEFORE
-      // initializeToolPermissionContext so getToolsForDefaultPreset() sees
-      // the tool as enabled when computing the base-tools disallow filter.
-      // Conditional require avoids leaking the tool-name string into
-      // external builds.
+      // SDK 通过 --tools 对 SendUserMessage 的选择加入。所有会话需要
+      // 显式选择加入；在 --tools 中列出它表示意图。在
+      // initializeToolPermissionContext 之前运行，以便 getToolsForDefaultPreset() 在计算 base-tools 禁用过滤器时
+      // 将该工具视为已启用。
+      // 条件导入避免将工具名称字符串泄露到外部构建中。
       if (
         (feature('KAIROS') || feature('KAIROS_BRIEF')) &&
         baseTools.length > 0
@@ -2710,9 +2707,8 @@ async function run(): Promise<CommanderCommand> {
         }
       }
 
-      // This await replaces blocking existsSync/statSync calls that were already in
-      // the startup path. Wall-clock time is unchanged; we just yield to the event
-      // loop during the fs I/O instead of blocking it. See #19661.
+      // 这个 await 替换了已经在启动路径中的阻塞式 existsSync/statSync 调用。
+      // 挂钟时间不变；我们只是在 fs I/O 期间让出事件循环而不是阻塞它。见 #19661。
       const initResult = await initializeToolPermissionContext({
         allowedToolsCli: allowedTools,
         disallowedToolsCli: disallowedTools,
@@ -2725,14 +2721,14 @@ async function run(): Promise<CommanderCommand> {
       const { warnings, dangerousPermissions, overlyBroadBashPermissions } =
         initResult
 
-      // Handle overly broad shell allow rules for ant users (Bash(*), PowerShell(*))
+      // 为 ant 用户处理过于宽泛的 shell 允许规则（Bash(*)、PowerShell(*)）
       if (
         process.env.USER_TYPE === 'ant' &&
         overlyBroadBashPermissions.length > 0
       ) {
         for (const permission of overlyBroadBashPermissions) {
           logForDebugging(
-            `Ignoring overly broad shell permission ${permission.ruleDisplay} from ${permission.sourceDisplay}`,
+            `忽略过于宽泛的 shell 权限 ${permission.ruleDisplay}（来自 ${permission.sourceDisplay}）`,
           )
         }
         toolPermissionContext = removeDangerousPermissions(
@@ -2747,7 +2743,7 @@ async function run(): Promise<CommanderCommand> {
         )
       }
 
-      // Print any warnings from initialization
+      // 打印初始化中的任何警告
       warnings.forEach(warning => {
         // biome-ignore lint/suspicious/noConsole:: intentional console output
         console.error(warning)
@@ -2755,41 +2751,39 @@ async function run(): Promise<CommanderCommand> {
 
       void assertMinVersion()
 
-      // claude.ai config fetch: -p mode only (interactive uses useManageMCPConnections
-      // two-phase loading). Kicked off here to overlap with setup(); awaited
-      // before runHeadless so single-turn -p sees connectors. Skipped under
-      // enterprise/strict MCP to preserve policy boundaries.
+      // claude.ai 配置获取：仅限 -p 模式（交互式使用 useManageMCPConnections 两阶段加载）。
+      // 在此处启动以与 setup() 重叠；在 runHeadless 之前等待，以便单轮 -p 能看到连接器。
+      // 在企业/严格 MCP 下跳过以保留策略边界。
       const claudeaiConfigPromise: Promise<
         Record<string, ScopedMcpServerConfig>
       > =
         isNonInteractiveSession &&
         !strictMcpConfig &&
         !doesEnterpriseMcpConfigExist() &&
-        // --bare / SIMPLE: skip claude.ai proxy servers (datadog, Gmail,
-        // Slack, BigQuery, PubMed — 6-14s each to connect). Scripted calls
-        // that need MCP pass --mcp-config explicitly.
+        // --bare / SIMPLE: 跳过 claude.ai 代理服务器（datadog、Gmail、Slack、BigQuery、PubMed - 每个连接需要 6-14 秒）。
+        // 需要 MCP 的脚本化调用通过 --mcp-config 显式传递。
         !isBareMode()
           ? fetchClaudeAIMcpConfigsIfEligible().then(configs => {
               const { allowed, blocked } = filterMcpServersByPolicy(configs)
               if (blocked.length > 0) {
                 process.stderr.write(
-                  `Warning: claude.ai MCP ${plural(blocked.length, 'server')} blocked by enterprise policy: ${blocked.join(', ')}\n`,
+                  `警告：claude.ai MCP ${plural(blocked.length, 'server')} 被企业策略阻止：${blocked.join(', ')}\n`,
                 )
               }
               return allowed
             })
           : Promise.resolve({})
 
-      // Kick off MCP config loading early (safe - just reads files, no execution).
-      // Both interactive and -p use getClaudeCodeMcpConfigs (local file reads only).
-      // The local promise is awaited later (before prefetchAllMcpResources) to
-      // overlap config I/O with setup(), commands loading, and trust dialog.
+      // 尽早启动 MCP 配置加载（安全的 - 只是读取文件，不执行）。
+      // 交互式和 -p 都使用 getClaudeCodeMcpConfigs（仅本地文件读取）。
+      // 本地 promise 稍后等待（在 prefetchAllMcpResources 之前），
+      // 以便与 setup()、命令加载和信任对话框重叠配置 I/O。
       logForDebugging('[STARTUP] Loading MCP configs...')
       const mcpConfigStart = Date.now()
       let mcpConfigResolvedMs: number | undefined
-      // --bare skips auto-discovered MCP (.mcp.json, user settings, plugins) —
-      // only explicit --mcp-config works. dynamicMcpConfig is spread onto
-      // allMcpConfigs downstream so it survives this skip.
+      // --bare 跳过自动发现的 MCP（.mcp.json、用户设置、插件）- 
+      // 只有显式的 --mcp-config 起作用。dynamicMcpConfig 在下游展开到 allMcpConfigs，
+      // 所以它在这个跳过中存活下来。
       const mcpConfigPromise = (
         strictMcpConfig || isBareMode()
           ? Promise.resolve({
@@ -2801,7 +2795,7 @@ async function run(): Promise<CommanderCommand> {
         return result
       })
 
-      // NOTE: We do NOT call prefetchAllMcpResources here - that's deferred until after trust dialog
+      // 注意：这里不调用 prefetchAllMcpResources - 延迟到信任对话框之后
 
       if (
         inputFormat &&
@@ -2820,42 +2814,42 @@ async function run(): Promise<CommanderCommand> {
         process.exit(1)
       }
 
-      // Validate sdkUrl is only used with appropriate formats (formats are auto-set above)
+      // 验证 sdkUrl 只与适当的格式一起使用（格式在上面自动设置）
       if (sdkUrl) {
         if (inputFormat !== 'stream-json' || outputFormat !== 'stream-json') {
           // biome-ignore lint/suspicious/noConsole:: intentional console output
           console.error(
-            `Error: --sdk-url requires both --input-format=stream-json and --output-format=stream-json.`,
+            `错误：--sdk-url 需要同时设置 --input-format=stream-json 和 --output-format=stream-json。`,
           )
           process.exit(1)
         }
       }
 
-      // Validate replayUserMessages is only used with stream-json formats
+      // 验证 replayUserMessages 只与 stream-json 格式一起使用
       if (options.replayUserMessages) {
         if (inputFormat !== 'stream-json' || outputFormat !== 'stream-json') {
           // biome-ignore lint/suspicious/noConsole:: intentional console output
           console.error(
-            `Error: --replay-user-messages requires both --input-format=stream-json and --output-format=stream-json.`,
+            `错误：--replay-user-messages 需要同时设置 --input-format=stream-json 和 --output-format=stream-json。`,
           )
           process.exit(1)
         }
       }
 
-      // Validate includePartialMessages is only used with print mode and stream-json output
+      // 验证 includePartialMessages 只与打印模式和 stream-json 输出一起使用
       if (effectiveIncludePartialMessages) {
         if (!isNonInteractiveSession || outputFormat !== 'stream-json') {
           writeToStderr(
-            `Error: --include-partial-messages requires --print and --output-format=stream-json.`,
+            `错误：--include-partial-messages 需要 --print 和 --output-format=stream-json。`,
           )
           process.exit(1)
         }
       }
 
-      // Validate --no-session-persistence is only used with print mode
+      // 验证 --no-session-persistence 只与打印模式一起使用
       if (options.sessionPersistence === false && !isNonInteractiveSession) {
         writeToStderr(
-          `Error: --no-session-persistence can only be used with --print mode.`,
+          `错误：--no-session-persistence 只能与 --print 模式一起使用。`,
         )
         process.exit(1)
       }
@@ -2867,15 +2861,15 @@ async function run(): Promise<CommanderCommand> {
       )
       profileCheckpoint('action_after_input_prompt')
 
-      // Activate proactive mode BEFORE getTools() so SleepTool.isEnabled()
-      // (which returns isProactiveActive()) passes and Sleep is included.
-      // The later REPL-path maybeActivateProactive() calls are idempotent.
+      // 在 getTools() 之前激活主动模式，以便 SleepTool.isEnabled()
+      // （返回 isProactiveActive()）通过且 Sleep 被包含在内。
+      // 之后 REPL 路径中的 maybeActivateProactive() 调用是幂等的。
       maybeActivateProactive(options)
 
       let tools = getTools(toolPermissionContext)
 
-      // Apply coordinator mode tool filtering for headless path
-      // (mirrors useMergedTools.ts filtering for REPL/interactive path)
+      // 为 headless 路径应用协调器模式工具过滤
+      // （镜像 useMergedTools.ts 为 REPL/交互式路径的过滤）
       if (
         feature('COORDINATOR_MODE') &&
         isEnvTruthy(process.env.CLAUDE_CODE_COORDINATOR_MODE)
@@ -2899,9 +2893,9 @@ async function run(): Promise<CommanderCommand> {
       if (jsonSchema) {
         const syntheticOutputResult = createSyntheticOutputTool(jsonSchema)
         if ('tool' in syntheticOutputResult) {
-          // Add SyntheticOutputTool to the tools array AFTER getTools() filtering.
-          // This tool is excluded from normal filtering (see tools.ts) because it's
-          // an implementation detail for structured output, not a user-controlled tool.
+          // 在 getTools() 过滤之后，将 SyntheticOutputTool 添加到工具数组。
+          // 此工具从正常过滤中排除（见 tools.ts），因为它是结构化输出的实现细节，
+          // 而不是用户控制的工具。
           tools = [...tools, syntheticOutputResult.tool]
 
           logEvent('tengu_structured_output_enabled', {
@@ -2921,7 +2915,7 @@ async function run(): Promise<CommanderCommand> {
         }
       }
 
-      // IMPORTANT: setup() must be called before any other code that depends on the cwd or worktree setup
+      // 重要：setup() 必须在任何依赖于 cwd 或 worktree 设置的其他代码之前调用
       profileCheckpoint('action_before_setup')
       logForDebugging('[STARTUP] Running setup()...')
       const setupStart = Date.now()
@@ -2929,16 +2923,15 @@ async function run(): Promise<CommanderCommand> {
       const messagingSocketPath = feature('UDS_INBOX')
         ? (options as { messagingSocketPath?: string }).messagingSocketPath
         : undefined
-      // Parallelize setup() with commands+agents loading. setup()'s ~28ms is
-      // mostly startUdsMessaging (socket bind, ~20ms) — not disk-bound, so it
-      // doesn't contend with getCommands' file reads. Gated on !worktreeEnabled
-      // since --worktree makes setup() process.chdir() (setup.ts:203), and
-      // commands/agents need the post-chdir cwd.
+      // 将 setup() 与命令+代理加载并行化。setup() 的约 28ms 主要是
+      // startUdsMessaging（socket 绑定，约 20ms）- 不是磁盘绑定的，所以它
+      // 不会与 getCommands 的文件读取竞争。在 !worktreeEnabled 时门控，
+      // 因为 --worktree 使 setup() 执行 process.chdir()（setup.ts:203），而
+      // 命令/代理需要 chdir 后的 cwd。
       const preSetupCwd = getCwd()
-      // Register bundled skills/plugins before kicking getCommands() — they're
-      // pure in-memory array pushes (<1ms, zero I/O) that getBundledSkills()
-      // reads synchronously. Previously ran inside setup() after ~20ms of
-      // await points, so the parallel getCommands() memoized an empty list.
+      // 在启动 getCommands() 之前注册捆绑的 skills/plugins - 它们是纯内存数组推送（<1ms，零 I/O），
+      // getBundledSkills() 同步读取。之前在 setup() 中约 20ms await 点之后运行，
+      // 所以并行的 getCommands() 记忆化了一个空列表。
       if (process.env.CLAUDE_CODE_ENTRYPOINT !== 'local-agent') {
         initBuiltinPlugins()
         initBundledSkills()
@@ -2958,8 +2951,7 @@ async function run(): Promise<CommanderCommand> {
       const agentDefsPromise = worktreeEnabled
         ? null
         : getAgentDefinitionsWithOverrides(preSetupCwd)
-      // Suppress transient unhandledRejection if these reject during the
-      // ~28ms setupPromise await before Promise.all joins them below.
+      // 抑制在这些在 Promise.all 下方连接之前约 28ms setupPromise await 期间拒绝的临时 unhandledRejection。
       commandsPromise?.catch(() => {})
       agentDefsPromise?.catch(() => {})
       await setupPromise
@@ -2968,12 +2960,9 @@ async function run(): Promise<CommanderCommand> {
       )
       profileCheckpoint('action_after_setup')
 
-      // Replay user messages into stream-json only when the socket was
-      // explicitly requested. The auto-generated socket is passive — it
-      // lets tools inject if they want to, but turning it on by default
-      // shouldn't reshape stream-json for SDK consumers who never touch it.
-      // Callers who inject and also want those injections visible in the
-      // stream pass --messaging-socket-path explicitly (or --replay-user-messages).
+      // 仅在明确请求时将用户消息重放到 stream-json。自动生成的 socket 是被动的 -
+      // 它允许工具在需要时注入，但默认开启不应重塑从不使用它的 SDK 消费者的 stream-json。
+      // 既注入又希望这些注入在流中可见的调用者显式传递 --messaging-socket-path（或 --replay-user-messages）。
       let effectiveReplayUserMessages = !!options.replayUserMessages
       if (feature('UDS_INBOX')) {
         if (!effectiveReplayUserMessages && outputFormat === 'stream-json') {
@@ -2984,40 +2973,33 @@ async function run(): Promise<CommanderCommand> {
       }
 
       if (getIsNonInteractiveSession()) {
-        // Apply full merged settings env now (including project-scoped
-        // .claude/settings.json PATH/GIT_DIR/GIT_WORK_TREE) so gitExe() and
-        // the git spawn below see it. Trust is implicit in -p mode; the
-        // docstring at managedEnv.ts:96-97 says this applies "potentially
-        // dangerous environment variables such as LD_PRELOAD, PATH" from all
-        // sources. The later call in the isNonInteractiveSession block below
-        // is idempotent (Object.assign, configureGlobalAgents ejects prior
-        // interceptor) and picks up any plugin-contributed env after plugin
-        // init. Project settings are already loaded here:
-        // applySafeConfigEnvironmentVariables in init() called
-        // getSettings_DEPRECATED at managedEnv.ts:86 which merges all enabled
-        // sources including projectSettings/localSettings.
+        // 现在应用完整的合并设置环境（包括项目范围的 .claude/settings.json PATH/GIT_DIR/GIT_WORK_TREE），
+        // 以便 gitExe() 和下面的 git spawn 能看到它。在 -p 模式下信任是隐式的；
+        // managedEnv.ts:96-97 处的文档字符串说这适用于来自所有来源的"潜在危险环境变量如 LD_PRELOAD、PATH"。
+        // 下面 isNonInteractiveSession 块中的后续调用是幂等的（Object.assign，
+        // configureGlobalAgents 弹出之前的拦截器）并在插件初始化后获取任何插件贡献的 env。
+        // 项目设置已在此处加载：init() 中的 applySafeConfigEnvironmentVariables 调用
+        // managedEnv.ts:86 处的 getSettings_DEPRECATED，它合并所有启用的来源
+        // 包括 projectSettings/localSettings。
         applyConfigEnvironmentVariables()
 
-        // Spawn git status/log/branch now so the subprocess execution overlaps
-        // with the getCommands await below and startDeferredPrefetches. After
-        // setup() so cwd is final (setup.ts:254 may process.chdir(worktreePath)
-        // for --worktree) and after the applyConfigEnvironmentVariables above
-        // so PATH/GIT_DIR/GIT_WORK_TREE from all sources (trusted + project)
-        // are applied. getSystemContext is memoized; the
-        // prefetchSystemContextIfSafe call in startDeferredPrefetches becomes
-        // a cache hit. The microtask from await getIsGit() drains at the
-        // getCommands Promise.all await below. Trust is implicit in -p mode
-        // (same gate as prefetchSystemContextIfSafe).
+        // 现在生成 git status/log/branch，以便子进程执行与下面的 getCommands await
+        // 和 startDeferredPrefetches 重叠。在 setup() 之后运行，以便 cwd 最终确定
+        // （setup.ts:254 可能为 --worktree 执行 process.chdir(worktreePath)），
+        // 并在上面的 applyConfigEnvironmentVariables 之后运行，以便所有来源（trusted + project）
+        // 的 PATH/GIT_DIR/GIT_WORK_TREE 被应用。getSystemContext 被记忆化；
+        // startDeferredPrefetches 中对 prefetchSystemContextIfSafe 的调用变成缓存命中。
+        // await getIsGit() 的微任务在下面的 getCommands Promise.all await 处排出。
+        // 在 -p 模式下信任是隐式的（与 prefetchSystemContextIfSafe 相同的门控）。
         void getSystemContext()
-        // Kick getUserContext now too — its first await (fs.readFile in
-        // getMemoryFiles) yields naturally, so the CLAUDE.md directory walk
-        // runs during the ~280ms overlap window before the context
-        // Promise.all join in print.ts. The void getUserContext() in
-        // startDeferredPrefetches becomes a memoize cache-hit.
+        // 现在也启动 getUserContext - 它的第一个 await（getMemoryFiles 中的 fs.readFile）
+        // 自然让出，所以 CLAUDE.md 目录遍历在 print.ts 中上下文
+        // Promise.all join 之前约 280ms 的重叠窗口中运行。
+        // startDeferredPrefetches 中的 void getUserContext() 变成记忆化缓存命中。
         void getUserContext()
-        // Kick ensureModelStringsInitialized now — for Bedrock this triggers
-        // a 100-200ms profile fetch that was awaited serially at
-        // print.ts:739. updateBedrockModelStrings is sequential()-wrapped so
+        // 现在也启动 ensureModelStringsInitialized - 对于 Bedrock，这触发了在
+        // print.ts:739 按顺序等待的 100-200ms 配置文件获取。
+        // updateBedrockModelStrings 被 sequential() 包装，所以 await 连接进行中的获取。
         // the await joins the in-flight fetch. Non-Bedrock is a sync
         // early-return (zero-cost).
         void ensureModelStringsInitialized()
@@ -3025,24 +3007,21 @@ async function run(): Promise<CommanderCommand> {
 
       // Apply --name: cache-only so no orphan file is created before the
       // session ID is finalized by --continue/--resume. materializeSessionFile
-      // persists it on the first user message; REPL's useTerminalTitle reads it
-      // via getCurrentSessionTitle.
+      // 应用 --name：在会话 ID 由 --continue/--resume 最终确定之前仅缓存，
+      // 以免在之前创建孤儿文件；REPL 的 useTerminalTitle 通过 getCurrentSessionTitle 读取它。
       const sessionNameArg = options.name?.trim()
       if (sessionNameArg) {
         cacheSessionTitle(sessionNameArg)
       }
 
-      // Ant model aliases (capybara-fast etc.) resolve via the
-      // tengu_ant_model_override GrowthBook flag. _CACHED_MAY_BE_STALE reads
-      // disk synchronously; disk is populated by a fire-and-forget write. On a
-      // cold cache, parseUserSpecifiedModel returns the unresolved alias, the
-      // API 404s, and -p exits before the async write lands — crashloop on
-      // fresh pods. Awaiting init here populates the in-memory payload map that
-      // _CACHED_MAY_BE_STALE now checks first. Gated so the warm path stays
-      // non-blocking:
-      //  - explicit model via --model or ANTHROPIC_MODEL (both feed alias resolution)
-      //  - no env override (which short-circuits _CACHED_MAY_BE_STALE before disk)
-      //  - flag absent from disk (== null also catches pre-#22279 poisoned null)
+      // Ant 模型别名（capybara-fast 等）通过 tengu_ant_model_override GrowthBook 标志解析。
+      // _CACHED_MAY_BE_STALE 同步读取磁盘；磁盘由 fire-and-forget 写入填充。
+      // 在冷缓存上，parseUserSpecifiedModel 返回未解析的别名，API 404s，且 -p 在异步写入落地之前退出 - 在新 pods 上崩溃循环。
+      // 在此 await initializeGrowthBook 以填充 _CACHED_MAY_BE_STALE 现在首先检查的内存有效负载映射。
+      // 门控使热路径保持非阻塞：
+      //  - 通过 --model 或 ANTHROPIC_MODEL 的显式模型（两者都输入别名解析）
+      //  - 无环境覆盖（它在磁盘之前短路 _CACHED_MAY_BE_STALE）
+      //  - 标志不在磁盘上（== null 也捕获 pre-#22279 中毒 null）
       const explicitModel = options.model || process.env.ANTHROPIC_MODEL
       if (
         process.env.USER_TYPE === 'ant' &&
@@ -3056,20 +3035,18 @@ async function run(): Promise<CommanderCommand> {
         await initializeGrowthBook()
       }
 
-      // Special case the default model with the null keyword
-      // NOTE: Model resolution happens after setup() to ensure trust is established before AWS auth
+      // 用 null 关键字特殊处理默认模型
+      // 注意：模型解析在 setup() 之后发生，以确保在 AWS auth 之前建立信任
       const userSpecifiedModel =
         options.model === 'default' ? getDefaultMainLoopModel() : options.model
       const userSpecifiedFallbackModel =
         fallbackModel === 'default' ? getDefaultMainLoopModel() : fallbackModel
 
-      // Reuse preSetupCwd unless setup() chdir'd (worktreeEnabled). Saves a
-      // getCwd() syscall in the common path.
+      // 除非 setup() chdir'd（worktreeEnabled），否则重用 preSetupCwd。在常见路径中节省 getCwd() 系统调用。
       const currentCwd = worktreeEnabled ? getCwd() : preSetupCwd
       logForDebugging('[STARTUP] Loading commands and agents...')
       const commandsStart = Date.now()
-      // Join the promises kicked before setup() (or start fresh if
-      // worktreeEnabled gated the early kick). Both memoized by cwd.
+      // 连接在 setup() 之前启动的 promises（或者如果 worktreeEnabled 门控了早期启动，则重新开始）。两者都按 cwd 记忆化。
       const [commands, agentDefinitionsResult] = await Promise.all([
         commandsPromise ?? getCommands(currentCwd),
         agentDefsPromise ?? getAgentDefinitionsWithOverrides(currentCwd),
@@ -3079,7 +3056,7 @@ async function run(): Promise<CommanderCommand> {
       )
       profileCheckpoint('action_commands_loaded')
 
-      // Parse CLI agents if provided via --agents flag
+      // 如果通过 --agents 标志提供了 CLI agents，则解析
       let cliAgents: typeof agentDefinitionsResult.activeAgents = []
       if (agentsJson) {
         try {
@@ -3092,7 +3069,7 @@ async function run(): Promise<CommanderCommand> {
         }
       }
 
-      // Merge CLI agents with existing ones
+      // 将 CLI agents 与现有 agents 合并
       const allAgents = [...agentDefinitionsResult.allAgents, ...cliAgents]
       const agentDefinitions = {
         ...agentDefinitionsResult,
@@ -3100,7 +3077,7 @@ async function run(): Promise<CommanderCommand> {
         activeAgents: getActiveAgentsFromList(allAgents),
       }
 
-      // Look up main thread agent from CLI flag or settings
+      // 从 CLI 标志或设置中查找主线程 agent
       const agentSetting = agentCli ?? getInitialSettings().agent
       let mainThreadAgentDefinition:
         | (typeof agentDefinitions.activeAgents)[number]
@@ -3111,17 +3088,17 @@ async function run(): Promise<CommanderCommand> {
         )
         if (!mainThreadAgentDefinition) {
           logForDebugging(
-            `Warning: agent "${agentSetting}" not found. ` +
-              `Available agents: ${agentDefinitions.activeAgents.map(a => a.agentType).join(', ')}. ` +
-              `Using default behavior.`,
+            `警告：未找到 agent "${agentSetting}"。` +
+              `可用的 agents：${agentDefinitions.activeAgents.map(a => a.agentType).join(', ')}。` +
+              `使用默认行为。`,
           )
         }
       }
 
-      // Store the main thread agent type in bootstrap state so hooks can access it
+      // 将主线程 agent 类型存储在引导状态中，以便 hooks 可以访问
       setMainThreadAgentType(mainThreadAgentDefinition?.agentType)
 
-      // Log agent flag usage — only log agent name for built-in agents to avoid leaking custom agent names
+      // 记录 agent 标志使用情况 - 仅记录内置 agents 的 agent 名称以避免泄露自定义 agent 名称
       if (mainThreadAgentDefinition) {
         logEvent('tengu_agent_flag', {
           agentType: isBuiltInAgent(mainThreadAgentDefinition)
@@ -3134,13 +3111,13 @@ async function run(): Promise<CommanderCommand> {
         })
       }
 
-      // Persist agent setting to session transcript for resume view display and restoration
+      // 将 agent 设置持久化到会话记录中，以便恢复视图显示和恢复
       if (mainThreadAgentDefinition?.agentType) {
         saveAgentSetting(mainThreadAgentDefinition.agentType)
       }
 
-      // Apply the agent's system prompt for non-interactive sessions
-      // (interactive mode uses buildEffectiveSystemPrompt instead)
+      // 为非交互式会话应用 agent 的系统提示词
+      //（交互式模式使用 buildEffectiveSystemPrompt）
       if (
         isNonInteractiveSession &&
         mainThreadAgentDefinition &&
@@ -3153,12 +3130,12 @@ async function run(): Promise<CommanderCommand> {
         }
       }
 
-      // initialPrompt goes first so its slash command (if any) is processed;
-      // user-provided text becomes trailing context.
-      // Only concatenate when inputPrompt is a string. When it's an
-      // AsyncIterable (SDK stream-json mode), template interpolation would
-      // call .toString() producing "[object Object]". The AsyncIterable case
-      // is handled in print.ts via structuredIO.prependUserMessage().
+      // initialPrompt 优先，以便其斜杠命令（如果有）被处理；
+      // 用户提供的文本成为尾随上下文。
+      // 仅在 inputPrompt 是字符串时连接。当它是
+      // AsyncIterable（SDK stream-json 模式）时，模板插值会
+      // 调用 .toString() 产生 "[object Object]"。AsyncIterable 情况
+      // 通过 structuredIO.prependUserMessage() 在 print.ts 中处理。
       if (mainThreadAgentDefinition?.initialPrompt) {
         if (typeof inputPrompt === 'string') {
           inputPrompt = inputPrompt
@@ -3169,8 +3146,8 @@ async function run(): Promise<CommanderCommand> {
         }
       }
 
-      // Compute effective model early so hooks can run in parallel with MCP
-      // If user didn't specify a model but agent has one, use the agent's model
+      // 提前计算有效模型，以便 hooks 可以与 MCP 并行运行
+      // 如果用户没有指定模型但 agent 有一个，使用 agent 的模型
       let effectiveModel = userSpecifiedModel
       if (
         !effectiveModel &&
@@ -3184,7 +3161,7 @@ async function run(): Promise<CommanderCommand> {
 
       setMainLoopModelOverride(effectiveModel)
 
-      // Compute resolved model for hooks (use user-specified model at launch)
+      // 为 hooks 计算解析后的模型（使用启动时的用户指定模型）
       setInitialMainLoopModel(getUserSpecifiedModelSetting() || null)
       const initialMainLoopModel = getInitialMainLoopModel()
       const resolvedInitialModel = parseUserSpecifiedModel(
@@ -3769,6 +3746,7 @@ async function run(): Promise<CommanderCommand> {
       }
 
       // --print mode
+      //非交互模式
       if (isNonInteractiveSession) {
         if (outputFormat === 'stream-json' || outputFormat === 'json') {
           setHasFormattedOutput(true)

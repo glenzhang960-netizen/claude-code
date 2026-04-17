@@ -55,6 +55,7 @@ import { initSentry } from '../utils/sentry.js'
 // Track if telemetry has been initialized to prevent double initialization
 let telemetryInitialized = false
 
+//遥测、配置、信任
 export const init = memoize(async (): Promise<void> => {
   const initStartTime = Date.now()
   logForDiagnosticsNoPII('info', 'init_started')
