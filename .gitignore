@@ -8,7 +8,6 @@ coverage
 .vscode
 *.suo
 *.lock
-src/utils/vendor/
 
 # AI tool runtime directories
 .agents/
@@ -31,9 +30,7 @@ Claude-Haiku-*.txt
 # Python bytecode
 __pycache__/
 *.pyc
-logs
 
-data
 .omc
 .codex/*
 !.codex/agents/
@@ -43,5 +40,3 @@ data
 .codex/skills/.system/**
 !.codex/prompts/
 !.codex/prompts/**
-teach-me
-credentials.json
